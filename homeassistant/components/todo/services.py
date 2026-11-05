@@ -58,6 +58,12 @@ TODO_ITEM_FIELDS = [
         todo_item_field="description",
         required_feature=TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM,
     ),
+    TodoItemFieldDescription(
+        service_field=TodoServiceArgument.SECTION,
+        validation=probatio.Any(cv.string, None),
+        todo_item_field="section",
+        required_feature=TodoListEntityFeature.SET_SECTION_ON_ITEM,
+    ),
 ]
 
 
