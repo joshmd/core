@@ -64,12 +64,12 @@ TODO_ITEM_FIELDS = [
         required_feature=TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM,
     ),
     TodoItemFieldDescription(
-        service_field=TodoServiceArgument.SECTION,
+        service_field=TodoServiceArgument.CATEGORY,
         validation=probatio.Any(
             probatio.All(cv.string, str.strip, _empty_to_none), None
         ),
-        todo_item_field="section",
-        required_feature=TodoListEntityFeature.SET_SECTION_ON_ITEM,
+        todo_item_field="category",
+        required_feature=TodoListEntityFeature.SET_CATEGORY_ON_ITEM,
     ),
 ]
 
