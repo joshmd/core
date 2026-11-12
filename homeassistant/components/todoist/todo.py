@@ -4,7 +4,7 @@ import asyncio
 import datetime as dt
 from typing import Any, cast, override
 
-from todoist_api_python.models import Task
+from todoist_api_python.models import Section, Task
 
 from homeassistant.components.todo import (
     TodoItem,
@@ -13,9 +13,11 @@ from homeassistant.components.todo import (
     TodoListEntityFeature,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .const import DOMAIN
 from .coordinator import TodoistConfigEntry, TodoistCoordinator
 from .util import parse_due_date
 
@@ -69,6 +71,7 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         | TodoListEntityFeature.SET_DUE_DATE_ON_ITEM
         | TodoListEntityFeature.SET_DUE_DATETIME_ON_ITEM
         | TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM
+        | TodoListEntityFeature.SET_CATEGORY_ON_ITEM
     )
 
     def __init__(
@@ -81,8 +84,60 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         """Initialize TodoistTodoListEntity."""
         super().__init__(coordinator=coordinator)
         self._project_id = project_id
+        self._project_name = project_name
         self._attr_unique_id = f"{config_entry_id}-{project_id}"
         self._attr_name = project_name
+
+    def _sections(self) -> list[Section]:
+        """Return the sections of the project, in Todoist's order."""
+        return sorted(
+            (
+                section
+                for section in self.coordinator.sections
+                if section.project_id == self._project_id
+            ),
+            key=lambda section: section.order,
+        )
+
+    def _section_name(self, section_id: str | None) -> str | None:
+        """Return the name of a section, used as the category of its tasks."""
+        return next(
+            (
+                section.name
+                for section in self.coordinator.sections
+                if section.id == section_id
+            ),
+            None,
+        )
+
+    def _section_id(self, category: str) -> str:
+        """Return the ID of the section a category names.
+
+        Section names aren't unique in Todoist, so the first in the project's
+        order wins. Categories are never created: an unknown one is refused.
+        """
+        sections = self._sections()
+        for section in sections:
+            if section.name.casefold() == category.casefold():
+                return section.id
+        if not sections:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="section_invalid",
+                translation_placeholders={
+                    "project": self._project_name,
+                    "section": category,
+                },
+            )
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="category_invalid",
+            translation_placeholders={
+                "project": self._project_name,
+                "category": category,
+                "sections": ", ".join(section.name for section in sections),
+            },
+        )
 
     @callback
     @override
@@ -92,6 +147,9 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
             self._attr_todo_items = None
         else:
             items = []
+            section_names = {
+                section.id: section.name for section in self.coordinator.sections
+            }
             for task in self.coordinator.data:
                 if task.project_id != self._project_id:
                     continue
@@ -109,6 +167,7 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
                         status=status,
                         due=parse_due_date(task.due),
                         description=task.description or None,  # Don't use empty string
+                        category=section_names.get(task.section_id or ""),
                     )
                 )
             self._attr_todo_items = items
@@ -119,9 +178,13 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         """Create a To-do item."""
         if item.status != TodoItemStatus.NEEDS_ACTION:
             raise ValueError("Only active tasks may be created.")
+        section: dict[str, str] = {}
+        if item.category:
+            section["section_id"] = self._section_id(item.category)
         await self.coordinator.api.add_task(
             **_task_api_data(item),
             project_id=self._project_id,
+            **section,
         )
         await self.coordinator.async_refresh()
 
@@ -130,8 +193,20 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         """Update a To-do item."""
         uid: str = cast(str, item.uid)
         api_data = next((d for d in self.coordinator.data if d.id == uid), None)
+        # The item carries its category even when it didn't change. Todoist
+        # moves a task to the end of its new section, so only move on a real
+        # change, and check the category before changing anything else.
+        current = self._section_name(api_data.section_id if api_data else None)
+        move: dict[str, str] = {}
+        if (item.category or "").casefold() != (current or "").casefold():
+            if item.category:
+                move["section_id"] = self._section_id(item.category)
+            else:
+                move["project_id"] = self._project_id
         if update_data := _task_api_data(item, api_data):
             await self.coordinator.api.update_task(task_id=uid, **update_data)
+        if move:
+            await self.coordinator.api.move_task(task_id=uid, **move)
         if item.status is not None:
             # Only update status if changed
             for existing_item in self._attr_todo_items or ():

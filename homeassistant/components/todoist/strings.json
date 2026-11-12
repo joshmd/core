@@ -18,6 +18,9 @@
     }
   },
   "exceptions": {
+    "category_invalid": {
+      "message": "Project \"{project}\" has no section \"{category}\". Its sections are: {sections}"
+    },
     "project_invalid": {
       "message": "Invalid project name \"{project}\""
     },

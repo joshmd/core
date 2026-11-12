@@ -51,18 +51,22 @@ class TodoistCoordinator(DataUpdateCoordinator[list[Task]]):
         self.api = api
         self._projects: list[Project] | None = None
         self._labels: list[Label] | None = None
+        self.sections: list[Section] = []
         self.token = token
 
     @override
     async def _async_update_data(self) -> list[Task]:
-        """Fetch tasks from the Todoist API."""
+        """Fetch tasks, and the sections they belong to, from the Todoist API."""
         try:
-            tasks_async = await self.api.get_tasks(limit=MAX_PAGE_SIZE)
-            return await flatten_async_pages(tasks_async)
+            tasks, self.sections = await asyncio.gather(
+                flatten_async_pages(await self.api.get_tasks(limit=MAX_PAGE_SIZE)),
+                flatten_async_pages(await self.api.get_sections(limit=MAX_PAGE_SIZE)),
+            )
         except asyncio.CancelledError:
             raise
         except Exception as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from err
+        return tasks
 
     async def async_get_projects(self) -> list[Project]:
         """Return todoist projects fetched at most once."""
