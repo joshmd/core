@@ -1,7 +1,8 @@
 """DataUpdateCoordinator for the Todoist component."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from datetime import timedelta
 import logging
 from typing import override
@@ -28,7 +29,15 @@ async def flatten_async_pages[T](
     return all_items
 
 
-class TodoistCoordinator(DataUpdateCoordinator[list[Task]]):
+@dataclass
+class TodoistData:
+    """Tasks, and the sections they belong to."""
+
+    tasks: list[Task]
+    sections: list[Section]
+
+
+class TodoistCoordinator(DataUpdateCoordinator[TodoistData]):
     """Coordinator for updating task data from Todoist."""
 
     def __init__(
@@ -51,22 +60,33 @@ class TodoistCoordinator(DataUpdateCoordinator[list[Task]]):
         self.api = api
         self._projects: list[Project] | None = None
         self._labels: list[Label] | None = None
-        self.sections: list[Section] = []
         self.token = token
 
     @override
-    async def _async_update_data(self) -> list[Task]:
+    async def _async_update_data(self) -> TodoistData:
         """Fetch tasks, and the sections they belong to, from the Todoist API."""
-        try:
-            tasks, self.sections = await asyncio.gather(
-                flatten_async_pages(await self.api.get_tasks(limit=MAX_PAGE_SIZE)),
-                flatten_async_pages(await self.api.get_sections(limit=MAX_PAGE_SIZE)),
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            raise UpdateFailed(f"Error communicating with API: {err}") from err
-        return tasks
+        tasks, sections = await asyncio.gather(
+            self._async_fetch_all(self.api.get_tasks),
+            self._async_fetch_all(self.api.get_sections),
+            return_exceptions=True,
+        )
+        for result in (tasks, sections):
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+        if isinstance(tasks, Exception):
+            raise UpdateFailed(f"Error communicating with API: {tasks}") from tasks
+        if isinstance(sections, Exception):
+            # Sections only give tasks their category: keep the last ones
+            # rather than make every entity unavailable.
+            self.logger.debug("Keeping the last Todoist sections: %s", sections)
+            sections = self.data.sections if self.data else []
+        return TodoistData(tasks, sections)
+
+    async def _async_fetch_all[T](
+        self, fetch: Callable[..., Awaitable[AsyncIterator[list[T]]]]
+    ) -> list[T]:
+        """Fetch every page of a Todoist list."""
+        return await flatten_async_pages(await fetch(limit=MAX_PAGE_SIZE))
 
     async def async_get_projects(self) -> list[Project]:
         """Return todoist projects fetched at most once."""

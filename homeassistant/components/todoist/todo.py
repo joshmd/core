@@ -93,7 +93,7 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         return sorted(
             (
                 section
-                for section in self.coordinator.sections
+                for section in self.coordinator.data.sections
                 if section.project_id == self._project_id
             ),
             key=lambda section: section.order,
@@ -104,7 +104,7 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         return next(
             (
                 section.name
-                for section in self.coordinator.sections
+                for section in self.coordinator.data.sections
                 if section.id == section_id
             ),
             None,
@@ -148,9 +148,9 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
         else:
             items = []
             section_names = {
-                section.id: section.name for section in self.coordinator.sections
+                section.id: section.name for section in self.coordinator.data.sections
             }
-            for task in self.coordinator.data:
+            for task in self.coordinator.data.tasks:
                 if task.project_id != self._project_id:
                     continue
                 if task.parent_id is not None:
@@ -192,13 +192,16 @@ class TodoistTodoListEntity(CoordinatorEntity[TodoistCoordinator], TodoListEntit
     async def async_update_todo_item(self, item: TodoItem) -> None:
         """Update a To-do item."""
         uid: str = cast(str, item.uid)
-        api_data = next((d for d in self.coordinator.data if d.id == uid), None)
+        api_data = next((d for d in self.coordinator.data.tasks if d.id == uid), None)
         # The item carries its category even when it didn't change. Todoist
         # moves a task to the end of its new section, so only move on a real
-        # change, and check the category before changing anything else.
+        # change, and check the category before changing anything else. A moved
+        # subtask would leave its parent, so subtasks keep their parent's section.
         current = self._section_name(api_data.section_id if api_data else None)
         move: dict[str, str] = {}
-        if (item.category or "").casefold() != (current or "").casefold():
+        if (item.category or "").casefold() != (current or "").casefold() and not (
+            api_data and api_data.parent_id
+        ):
             if item.category:
                 move["section_id"] = self._section_id(item.category)
             else:

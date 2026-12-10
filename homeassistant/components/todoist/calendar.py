@@ -506,7 +506,7 @@ class TodoistProjectData:
         self, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
         """Get all tasks in a specific time frame."""
-        tasks = self._coordinator.data
+        tasks = self._coordinator.data.tasks
         if self._id is None:
             project_task_data = [
                 task for task in tasks if self.create_todoist_task(task) is not None
@@ -546,7 +546,7 @@ class TodoistProjectData:
 
     def update(self) -> None:
         """Get the latest data."""
-        tasks = self._coordinator.data
+        tasks = self._coordinator.data.tasks
         if self._id is None:
             project_task_data = [
                 task

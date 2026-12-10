@@ -713,7 +713,10 @@ async def test_add_todo_item_category(hass: HomeAssistant, api: AsyncMock) -> No
     await hass.services.async_call(
         TODO_DOMAIN,
         TodoServices.ADD_ITEM,
-        {TodoServiceArgument.ITEM: "Bread", TodoServiceArgument.CATEGORY: "section name"},
+        {
+            TodoServiceArgument.ITEM: "Bread",
+            TodoServiceArgument.CATEGORY: "section name",
+        },
         target={TargetKey.ENTITY_ID: "todo.name"},
         blocking=True,
     )
@@ -835,7 +838,11 @@ async def test_update_todo_item_unknown_category(
         await hass.services.async_call(
             TODO_DOMAIN,
             TodoServices.UPDATE_ITEM,
-            {TodoServiceArgument.ITEM: "task-id-1", TodoServiceArgument.RENAME: "Rolls", TodoServiceArgument.CATEGORY: "Bakery"},
+            {
+                TodoServiceArgument.ITEM: "task-id-1",
+                TodoServiceArgument.RENAME: "Rolls",
+                TodoServiceArgument.CATEGORY: "Bakery",
+            },
             target={TargetKey.ENTITY_ID: "todo.name"},
             blocking=True,
         )
@@ -858,7 +865,10 @@ async def test_update_todo_item_category_without_sections(
         await hass.services.async_call(
             TODO_DOMAIN,
             TodoServices.UPDATE_ITEM,
-            {TodoServiceArgument.ITEM: "task-id-1", TodoServiceArgument.CATEGORY: "Bakery"},
+            {
+                TodoServiceArgument.ITEM: "task-id-1",
+                TodoServiceArgument.CATEGORY: "Bakery",
+            },
             target={TargetKey.ENTITY_ID: "todo.name"},
             blocking=True,
         )
@@ -906,3 +916,65 @@ async def test_add_todo_item_duplicate_section_names(
     )
 
     assert api.add_task.call_args.kwargs["section_id"] == "first-bakery"
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [[make_api_task(id="task-id-1", content="Bread", section_id=SECTION_ID)]],
+)
+@pytest.mark.usefixtures("setup_integration")
+async def test_section_fetch_failure_keeps_sections(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """Test a failed section fetch keeps the list available with its categories."""
+    api.get_sections.side_effect = Exception("Todoist is down")
+    api.get_tasks.side_effect = make_api_response(
+        [
+            make_api_task(id="task-id-1", content="Bread", section_id=SECTION_ID),
+            make_api_task(id="task-id-2", content="Milk"),
+        ]
+    )
+    await async_update_entity(hass, "todo.name")
+
+    state = hass.states.get("todo.name")
+    assert state
+    assert state.state == "2"
+    result = await hass.services.async_call(
+        TODO_DOMAIN,
+        TodoServices.GET_ITEMS,
+        {},
+        target={TargetKey.ENTITY_ID: "todo.name"},
+        blocking=True,
+        return_response=True,
+    )
+    assert result["todo.name"]["items"][0]["category"] == "Section Name"
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [
+        [
+            make_api_task(id="parent-id", content="Bake", section_id=SECTION_ID),
+            make_api_task(id="child-id", content="Buy flour", parent_id="parent-id"),
+        ]
+    ],
+)
+@pytest.mark.usefixtures("setup_integration")
+async def test_subtask_category_cannot_change(
+    hass: HomeAssistant, api: AsyncMock
+) -> None:
+    """Test a subtask can't be moved, which would detach it from its parent.
+
+    The list leaves subtasks out, so an update can't find one.
+    """
+    with pytest.raises(ServiceValidationError) as exc_info:
+        await hass.services.async_call(
+            TODO_DOMAIN,
+            TodoServices.UPDATE_ITEM,
+            {TodoServiceArgument.ITEM: "child-id", TodoServiceArgument.CATEGORY: ""},
+            target={TargetKey.ENTITY_ID: "todo.name"},
+            blocking=True,
+        )
+
+    assert exc_info.value.translation_key == "item_not_found"
+    api.move_task.assert_not_called()
